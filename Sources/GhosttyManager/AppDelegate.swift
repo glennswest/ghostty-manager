@@ -98,7 +98,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             header.isEnabled = false
             menu.addItem(header)
 
-            for window in windows {
+            let sorted = windows.sorted {
+                ($0.tabs.first?.dir ?? "") < ($1.tabs.first?.dir ?? "")
+            }
+            for window in sorted {
                 menu.addItem(item(for: window, claudeDirs: claudeDirs))
             }
         }
@@ -133,11 +136,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
     }
 
+    private func truncate(_ s: String, _ max: Int) -> String {
+        s.count > max ? String(s.prefix(max - 1)) + "…" : s
+    }
+
+    /// Claude animates the terminal title with a leading spinner glyph (braille
+    /// frames U+2800–U+28FF and ✳ U+2733). Strip it so it doesn't collide with
+    /// our own claude badge and so labels don't jitter frame-to-frame.
+    private func cleanTitle(_ s: String) -> String {
+        var scalars = Substring(s).unicodeScalars
+        while let first = scalars.first,
+              (0x2800...0x28FF).contains(first.value) || first.value == 0x2733
+                || CharacterSet.whitespaces.contains(first) {
+            scalars = scalars.dropFirst()
+        }
+        return String(scalars)
+    }
+
     private func item(for window: GWindow, claudeDirs: Set<String>) -> NSMenuItem {
         let first = window.tabs.first
         let dir = first.map { abbreviate($0.dir) } ?? "?"
         let claude = window.tabs.contains { claudeDirs.contains($0.dir) }
         var title = (claude ? "✳ " : "") + dir
+        // Same project can be open in several windows — append the terminal
+        // title (claude's current task) so entries stay distinguishable.
+        if let winTitle = first.map({ cleanTitle($0.title) }),
+           !winTitle.isEmpty, winTitle != dir {
+            title += " — " + truncate(winTitle, 44)
+        }
         if window.tabs.count > 1 { title += "  (\(window.tabs.count) tabs)" }
 
         let item = NSMenuItem(title: title, action: #selector(focusWindow(_:)), keyEquivalent: "")
