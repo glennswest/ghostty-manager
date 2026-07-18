@@ -9,7 +9,11 @@ enum Arranger {
         return AXIsProcessTrustedWithOptions(opts)
     }
 
-    private static func ghosttyWindows() -> [AXUIElement] {
+    /// Whether Accessibility is already granted, without prompting. Used by
+    /// Restart to decide whether it can restore a window's exact position.
+    static func isTrusted() -> Bool { AXIsProcessTrusted() }
+
+    static func axWindows() -> [AXUIElement] {
         guard let pid = ProcessInspector.ghosttyPid() else { return [] }
         let app = AXUIElementCreateApplication(pid)
         var value: CFTypeRef?
@@ -18,7 +22,31 @@ enum Arranger {
         return windows
     }
 
-    private static func setFrame(_ window: AXUIElement, _ frame: CGRect) {
+    /// Frame of the currently focused Ghostty window (top-left-origin space).
+    /// Callers focus the target window first, then read this.
+    static func focusedWindowFrame() -> CGRect? {
+        guard let pid = ProcessInspector.ghosttyPid() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        var winRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+              let ref = winRef, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return frame(of: ref as! AXUIElement)
+    }
+
+    static func frame(of window: AXUIElement) -> CGRect? {
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let posRef, let sizeRef else { return nil }
+        var pos = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(posRef as! AXValue, .cgPoint, &pos)
+        AXValueGetValue(sizeRef as! AXValue, .cgSize, &size)
+        return CGRect(origin: pos, size: size)
+    }
+
+    static func setFrame(_ window: AXUIElement, _ frame: CGRect) {
         var origin = frame.origin
         var size = frame.size
         if let posValue = AXValueCreate(.cgPoint, &origin) {
@@ -41,7 +69,7 @@ enum Arranger {
     }
 
     static func tile() {
-        let windows = ghosttyWindows()
+        let windows = axWindows()
         guard !windows.isEmpty else { return }
         let area = usableArea()
         let cols = Int(ceil(sqrt(Double(windows.count))))
@@ -63,7 +91,7 @@ enum Arranger {
     }
 
     static func cascade() {
-        let windows = ghosttyWindows()
+        let windows = axWindows()
         guard !windows.isEmpty else { return }
         let area = usableArea()
         let step: CGFloat = 32

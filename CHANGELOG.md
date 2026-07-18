@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0 — 2026-07-18
+
+- Per-window action submenu: **Focus / Restart / Close Window** (plus per-tab focus).
+- **Restart**: closes a window and recreates it in the same directories and the same on-screen frame, typing `claude -c` into any tab that had a claude session running. Exact-position restore uses the Accessibility API (falls back to default placement when not granted).
+
 ## 0.1.0 — 2026-07-17
 
 Initial release.

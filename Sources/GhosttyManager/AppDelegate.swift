@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -166,12 +167,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if window.tabs.count > 1 { title += "  (\(window.tabs.count) tabs)" }
 
+        // Parent click focuses the window (the common action). The action
+        // submenu (Focus / Restart / Close, plus per-tab focus) is reached by
+        // hovering the ▸ — AppKit shows it on hover/right-arrow.
         let item = NSMenuItem(title: title, action: #selector(focusWindow(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = ["window": window.id]
+        item.submenu = actionSubmenu(for: window, claudeDirs: claudeDirs)
+        return item
+    }
+
+    /// Per-window actions. Kept identical for single- and multi-tab windows so
+    /// every entry has a consistent Focus / Restart / Close menu.
+    private func actionSubmenu(for window: GWindow, claudeDirs: Set<String>) -> NSMenu {
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+
+        let focus = NSMenuItem(title: "Focus", action: #selector(focusWindow(_:)), keyEquivalent: "")
+        focus.target = self
+        focus.representedObject = ["window": window.id]
+        sub.addItem(focus)
+
+        let hasClaude = window.tabs.contains { claudeDirs.contains($0.dir) }
+        let restart = NSMenuItem(title: hasClaude ? "Restart (resume claude)" : "Restart",
+                                 action: #selector(restartWindow(_:)), keyEquivalent: "")
+        restart.target = self
+        restart.representedObject = ["window": window.id]
+        sub.addItem(restart)
 
         if window.tabs.count > 1 {
-            let sub = NSMenu()
+            sub.addItem(.separator())
+            let header = NSMenuItem(title: "Tabs", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            sub.addItem(header)
             for tab in window.tabs {
                 let prefix = claudeDirs.contains(tab.dir) ? "✳ " : ""
                 let tabItem = NSMenuItem(title: prefix + abbreviate(tab.dir),
@@ -180,9 +208,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 tabItem.representedObject = ["window": window.id, "tab": tab.id]
                 sub.addItem(tabItem)
             }
-            item.submenu = sub
         }
-        return item
+
+        sub.addItem(.separator())
+        let close = NSMenuItem(title: "Close Window", action: #selector(closeWindowAction(_:)), keyEquivalent: "")
+        close.target = self
+        close.representedObject = ["window": window.id]
+        sub.addItem(close)
+        return sub
     }
 
     // MARK: - Actions
@@ -191,6 +224,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let info = sender.representedObject as? [String: String],
               let windowID = info["window"] else { return }
         GhosttyBridge.focus(windowID: windowID, tabID: info["tab"])
+    }
+
+    @objc private func closeWindowAction(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: String],
+              let windowID = info["window"] else { return }
+        GhosttyBridge.closeWindow(id: windowID)
+        snapshotNow()
+    }
+
+    /// Close a window and immediately recreate it: same directories, same
+    /// on-screen frame, and `claude -c` typed into any tab that had a claude
+    /// session running. The new window is created before the old one is closed
+    /// so the desktop never flashes empty.
+    @objc private func restartWindow(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: String],
+              let windowID = info["window"],
+              let window = GhosttyBridge.enumerateWindows().first(where: { $0.id == windowID })
+        else { return }
+
+        let claudeDirs = ProcessInspector.claudeDirs()
+        let tabs = window.tabs.map { tab in
+            (dir: tab.dir, input: claudeDirs.contains(tab.dir) ? "claude -c" : nil)
+        }
+
+        // Capture the old window's exact frame (needs Accessibility; skip
+        // silently if not granted — the restart still works, just cascaded).
+        var oldFrame: CGRect?
+        var before: [AXUIElement] = []
+        if Arranger.isTrusted() {
+            GhosttyBridge.focus(windowID: windowID)
+            Thread.sleep(forTimeInterval: 0.25)
+            oldFrame = Arranger.focusedWindowFrame()
+            before = Arranger.axWindows()
+        }
+
+        GhosttyBridge.createWindow(tabs: tabs)
+
+        if let oldFrame, Arranger.isTrusted() {
+            // Give the new window a moment to appear, then match its frame to
+            // the old one by finding the AX window that wasn't there before.
+            Thread.sleep(forTimeInterval: 0.6)
+            let after = Arranger.axWindows()
+            if let newWindow = after.first(where: { candidate in
+                !before.contains { CFEqual($0, candidate) }
+            }) {
+                Arranger.setFrame(newWindow, oldFrame)
+            }
+        }
+
+        GhosttyBridge.closeWindow(id: windowID)
+        snapshotNow()
     }
 
     @objc private func tileWindows() {
