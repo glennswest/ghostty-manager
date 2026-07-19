@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 — 2026-07-19
+
+- **Workspaces**: hierarchical, named sets of correlated projects, defined in `~/Library/Application Support/GhosttyManager/workspaces.json` (seeded on first run, hand-editable). A **Workspaces** submenu lists each group; **Open All** opens every project under it (recursively), one window each, tiled together as a cluster, resuming `claude -c` by default. Groups nest via `groups`; per-group / per-project overrides for `claude` (`-c` / `fresh` / `none`) and `layout` (`tiled` / `none`). Individual projects can be opened (or focused, if already open) from the group submenu; `●`/`○` marks which are already open. Projects resolve under `baseDir` or via an explicit `path` for other project trees.
+
 ## 0.2.0 — 2026-07-18
 
 - Per-window action submenu: **Focus / Restart / Close Window** (plus per-tab focus).

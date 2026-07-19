@@ -69,7 +69,13 @@ enum Arranger {
     }
 
     static func tile() {
-        let windows = axWindows()
+        tile(axWindows())
+    }
+
+    /// Tile a specific set of windows into a grid over the usable screen area.
+    /// Used both for "Arrange > Tile" (all windows) and for clustering a
+    /// freshly-opened workspace group (just that group's windows).
+    static func tile(_ windows: [AXUIElement]) {
         guard !windows.isEmpty else { return }
         let area = usableArea()
         let cols = Int(ceil(sqrt(Double(windows.count))))

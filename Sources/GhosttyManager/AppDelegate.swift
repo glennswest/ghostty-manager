@@ -109,6 +109,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        // Workspaces — hierarchical sets of correlated projects.
+        let config = Workspaces.load()
+        let openDirs = Set(windows.flatMap { $0.tabs.map(\.dir) })
+        let ws = NSMenuItem(title: "Workspaces", action: nil, keyEquivalent: "")
+        let wsMenu = NSMenu()
+        if config.groups.isEmpty {
+            let empty = NSMenuItem(title: "No workspaces defined", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            wsMenu.addItem(empty)
+        } else {
+            for group in config.groups {
+                wsMenu.addItem(groupItem(group, config: config, openDirs: openDirs))
+            }
+        }
+        wsMenu.addItem(.separator())
+        wsMenu.addItem(makeItem("Reload Workspaces", #selector(reloadWorkspaces), key: ""))
+        wsMenu.addItem(makeItem("Edit workspaces.json…", #selector(editWorkspaces), key: ""))
+        ws.submenu = wsMenu
+        menu.addItem(ws)
+
         let arrange = NSMenuItem(title: "Arrange", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         sub.addItem(makeItem("Tile Grid", #selector(tileWindows), key: "t"))
@@ -216,6 +236,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         close.representedObject = ["window": window.id]
         sub.addItem(close)
         return sub
+    }
+
+    // MARK: - Workspaces menu
+
+    /// Menu entry for a workspace group: a submenu with "Open All", each direct
+    /// project (opens/focuses that one), and nested subgroups. A ● marks a
+    /// project that already has an open window.
+    private func groupItem(_ group: WorkspaceGroup, config: WorkspaceConfig, openDirs: Set<String>) -> NSMenuItem {
+        let total = group.allProjects().count
+        let item = NSMenuItem(title: "\(group.name)  (\(total))", action: nil, keyEquivalent: "")
+        let m = NSMenu()
+
+        let openAll = NSMenuItem(title: "Open All (\(total))", action: #selector(openGroupAction(_:)), keyEquivalent: "")
+        openAll.target = self
+        openAll.representedObject = group.name
+        m.addItem(openAll)
+
+        if !group.projects.isEmpty {
+            m.addItem(.separator())
+            for p in group.projects {
+                let mark = openDirs.contains(p.path) ? "● " : "○ "
+                let pi = NSMenuItem(title: mark + p.name, action: #selector(openProjectAction(_:)), keyEquivalent: "")
+                pi.target = self
+                pi.representedObject = p.path
+                m.addItem(pi)
+            }
+        }
+        for sub in group.subgroups {
+            m.addItem(.separator())
+            m.addItem(groupItem(sub, config: config, openDirs: openDirs))
+        }
+
+        item.submenu = m
+        return item
+    }
+
+    private func findGroup(named name: String, in groups: [WorkspaceGroup]) -> WorkspaceGroup? {
+        for g in groups {
+            if g.name == name { return g }
+            if let found = findGroup(named: name, in: g.subgroups) { return found }
+        }
+        return nil
+    }
+
+    @objc private func openGroupAction(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        let config = Workspaces.load()
+        guard let group = findGroup(named: name, in: config.groups) else { return }
+
+        let claudeMode = group.claude ?? config.defaultClaude
+        let tiled = (group.tiled ?? config.defaultTiled)
+
+        // Skip projects that already have a window; only open the missing ones.
+        let openDirs = Set(GhosttyBridge.enumerateWindows().flatMap { $0.tabs.map(\.dir) })
+        let toOpen = group.allProjects().filter { p in
+            !openDirs.contains(p.path) && FileManager.default.fileExists(atPath: p.path)
+        }
+        guard !toOpen.isEmpty else { return }
+
+        let canTile = tiled && Arranger.isTrusted()
+        let before = canTile ? Arranger.axWindows() : []
+
+        for p in toOpen {
+            let mode = p.claude ?? claudeMode
+            GhosttyBridge.createWindow(tabs: [(dir: p.path, input: mode.input)])
+        }
+
+        if canTile {
+            Thread.sleep(forTimeInterval: 0.15 * Double(toOpen.count) + 0.5)
+            let after = Arranger.axWindows()
+            let fresh = after.filter { candidate in !before.contains { CFEqual($0, candidate) } }
+            Arranger.tile(fresh)
+        }
+        snapshotNow()
+    }
+
+    @objc private func openProjectAction(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        // If a window for this directory is already open, focus it instead of
+        // opening a duplicate.
+        if let existing = GhosttyBridge.enumerateWindows().first(where: { $0.tabs.contains { $0.dir == path } }) {
+            GhosttyBridge.focus(windowID: existing.id)
+            return
+        }
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let mode = Workspaces.load().defaultClaude
+        GhosttyBridge.createWindow(tabs: [(dir: path, input: mode.input)])
+        snapshotNow()
+    }
+
+    @objc private func reloadWorkspaces() {
+        _ = Workspaces.load()   // menu rebuilds from disk on next open
+    }
+
+    @objc private func editWorkspaces() {
+        NSWorkspace.shared.open(Workspaces.fileURL)
     }
 
     // MARK: - Actions
